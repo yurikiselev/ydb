@@ -2,6 +2,7 @@
 ## 2.36.0 ##
 
 * Fixed anchored `--exclude` patterns in `export s3` and `export nfs` to also match paths relative to the export root during client-side directory expansion.
+* Added `--no-secrets` to `import s3` and `import nfs`. Secrets are included by default when enabled on the server and require ACL restoration.
 * Added `--no-secrets` to `export s3` and `export nfs` to exclude schema secrets from server backups (included by default when enabled on the server).
 * `ydb tools dump` now prefetches the next result part while writing the current part of a column-oriented table to CSV.
 * On servers that support `PRAGMA kikimr.OptEnableOlapSortedRead`, `ydb tools dump` uses it to reduce server memory used to sort large column-oriented tables during a dump.

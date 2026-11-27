@@ -67,6 +67,8 @@ struct TImportFromS3Settings : public TOperationRequestSettings<TImportFromS3Set
     FLUENT_SETTING_OPTIONAL(std::string, Description);
     FLUENT_SETTING_OPTIONAL(uint32_t, NumberOfRetries);
     FLUENT_SETTING_OPTIONAL(bool, NoACL);
+    // With NoACL(true), import fails only if a secret is selected.
+    FLUENT_SETTING_DEFAULT(bool, NoSecrets, false);
     FLUENT_SETTING_OPTIONAL(bool, SkipChecksumValidation);
     FLUENT_SETTING_OPTIONAL(std::string, SourcePrefix);
     FLUENT_SETTING_OPTIONAL(std::string, DestinationPath);
@@ -173,6 +175,8 @@ struct TImportFromFsSettings : public TOperationRequestSettings<TImportFromFsSet
     FLUENT_SETTING_OPTIONAL(std::string, Description);
     FLUENT_SETTING_OPTIONAL(uint32_t, NumberOfRetries);
     FLUENT_SETTING_OPTIONAL(bool, NoACL);
+    // With NoACL(true), import fails only if a secret is selected.
+    FLUENT_SETTING_DEFAULT(bool, NoSecrets, false);
     FLUENT_SETTING_OPTIONAL(bool, SkipChecksumValidation);
     FLUENT_SETTING_OPTIONAL(std::string, SymmetricKey);
     FLUENT_SETTING_OPTIONAL(std::string, DestinationPath);

@@ -78,6 +78,7 @@ TImportFromS3Response::TImportFromS3Response(TStatus&& status, Ydb::Operations::
     Metadata_.Settings.Description(metadata.settings().description());
     Metadata_.Settings.NumberOfRetries(metadata.settings().number_of_retries());
     Metadata_.Settings.IndexPopulationMode(TProtoAccessor::FromProto(metadata.settings().index_population_mode()));
+    Metadata_.Settings.NoSecrets(metadata.settings().no_secrets());
 
     // progress
     Metadata_.Progress = TProtoAccessor::FromProto(metadata.progress());
@@ -105,6 +106,7 @@ TImportFromFsResponse::TImportFromFsResponse(TStatus&& status, Ydb::Operations::
     Metadata_.Settings.Description(metadata.settings().description());
     Metadata_.Settings.NumberOfRetries(metadata.settings().number_of_retries());
     Metadata_.Settings.IndexPopulationMode(TProtoAccessor::FromProto(metadata.settings().index_population_mode()));
+    Metadata_.Settings.NoSecrets(metadata.settings().no_secrets());
 
     if (metadata.settings().no_acl()) {
         Metadata_.Settings.NoACL(metadata.settings().no_acl());
@@ -301,6 +303,8 @@ TAsyncImportFromS3Response TImportClient::ImportFromS3(const TImportFromS3Settin
         settingsProto.set_description(TStringType{settings.Description_.value()});
     }
 
+    settingsProto.set_no_secrets(settings.NoSecrets_);
+
     if (settings.NoACL_) {
         settingsProto.set_no_acl(settings.NoACL_.value());
     }
@@ -355,6 +359,8 @@ TAsyncImportFromFsResponse TImportClient::ImportFromFs(const TImportFromFsSettin
     if (settings.NumberOfRetries_) {
         settingsProto.set_number_of_retries(settings.NumberOfRetries_.value());
     }
+
+    settingsProto.set_no_secrets(settings.NoSecrets_);
 
     if (settings.NoACL_) {
         settingsProto.set_no_acl(settings.NoACL_.value());

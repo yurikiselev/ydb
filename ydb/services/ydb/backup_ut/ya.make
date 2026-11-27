@@ -15,6 +15,7 @@ SRCS(
     encrypted_backup_ut.cpp
     fs_backup_validation_ut.cpp
     list_objects_in_s3_export_ut.cpp
+    secrets_sdk_backup_ut.cpp
     ydb_backup_ut.cpp
 )
 
@@ -24,6 +25,7 @@ PEERDIR(
     library/cpp/regex/pcre
     library/cpp/streams/zstd
     library/cpp/testing/hook
+    ydb/core/audit/audit_config
     ydb/core/backup/common
     ydb/core/protos
     ydb/core/testlib/pg

@@ -115,7 +115,9 @@ void TCommandImportBase::Config(TConfig& config) {
             .Completer(NLastGetopt::NComp::Choice(std::move(modeChoices)));
     }
 
-    config.Opts->AddLongOption("no-acl", "Prevent importing of ACL and owner")
+    config.Opts->AddLongOption("no-secrets", "Exclude schema secrets from import").StoreTrue(&NoSecrets);
+
+    config.Opts->AddLongOption("no-acl", "Prevent importing ACL and owner. Selected schema secrets require ACL restoration")
         .RequiredArgument("BOOL").StoreTrue(&NoACL).DefaultValue("false");
 
     config.Opts->AddLongOption("skip-checksum-validation", "Skip checksum validation during import")
@@ -176,6 +178,7 @@ void TCommandImportBase::FillCommonImportSettings(TSettings& settings) {
     settings.NumberOfRetries(NumberOfRetries);
     settings.IndexPopulationMode(IndexPopulationMode);
     settings.NoACL(NoACL);
+    settings.NoSecrets(NoSecrets);
     settings.SkipChecksumValidation(SkipChecksumValidation);
 
     const bool encryption = !EncryptionKey.empty();
@@ -188,10 +191,11 @@ void TCommandImportBase::FillCommonImportSettings(TSettings& settings) {
     }
 }
 
-bool IsSupportedObject(TStringBuf& key) {
+bool IsSupportedObject(TStringBuf& key, const bool includeSecrets) {
     return key.ChopSuffix(NDump::NFiles::TableScheme().FileName)
         || key.ChopSuffix(NDump::NFiles::CreateView().FileName)
-        || key.ChopSuffix(NDump::NFiles::CreateTopic().FileName);
+        || key.ChopSuffix(NDump::NFiles::CreateTopic().FileName)
+        || (includeSecrets && key.ChopSuffix(NDump::NFiles::Secret().FileName));
 }
 
 template <typename TSettings>
@@ -247,7 +251,7 @@ void TCommandImportBase::FillItemsFromItemParam(NImport::TImportFromS3Settings& 
                 auto listResult = s3Client->ListObjectKeys(item.Source, token);
                 token = listResult.NextToken;
                 for (TStringBuf key : listResult.Keys) {
-                    if (IsSupportedObject(key)) {
+                    if (IsSupportedObject(key, !NoSecrets)) {
                         key.ChopSuffix("/");
                         TString destination;
                         if (const auto suffix = key.substr(item.Source.size())) {

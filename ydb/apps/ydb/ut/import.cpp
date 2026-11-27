@@ -1,9 +1,13 @@
+#include <ydb/library/testlib/helpers.h>
+
 #include "mock_env.h"
 
 #include <ydb/core/wrappers/ut_helpers/s3_mock.h>
 #include <ydb/public/api/grpc/ydb_import_v1.grpc.pb.h>
 
 #include <library/cpp/json/json_reader.h>
+
+#include <type_traits>
 
 const TString TEST_BUCKET = "test-bucket";
 const TString TEST_S3_ENDPOINT = "https://ydb.s3.local";
@@ -30,6 +34,20 @@ public:
         return FillImportResponse(response);
     }
 
+    grpc::Status ImportFromFs(grpc::ServerContext*, const Ydb::Import::ImportFromFsRequest* request,
+        Ydb::Import::ImportFromFsResponse* response) override
+    {
+        ++ImportCalls;
+        const auto& settings = request->settings();
+        CHECK_EXP(settings.base_path() == CommonSourcePrefix, "Incorrect FS base path");
+        CHECK_EXP(settings.no_acl() == NoACL, "Incorrect no_acl");
+        CHECK_EXP(settings.destination_path() == CommonDestinationPath, "Incorrect destination path");
+        CheckItems(request);
+        CheckEncryptionSettings(settings);
+        CheckExcludeRegexps(settings);
+        return FillImportResponse(response);
+    }
+
     grpc::Status ListObjectsInS3Export(grpc::ServerContext* context, const Ydb::Import::ListObjectsInS3ExportRequest* request, Ydb::Import::ListObjectsInS3ExportResponse* response) override {
         Y_UNUSED(context);
         ++ListCalls;
@@ -38,12 +56,19 @@ public:
         return FillListResponse(response);
     }
 
-    grpc::Status FillImportResponse(Ydb::Import::ImportFromS3Response* response) {
-        Ydb::Import::ImportFromS3Result res;
+    template <typename TResponse>
+    grpc::Status FillImportResponse(TResponse* response) {
+        constexpr bool isFs = std::is_same_v<TResponse, Ydb::Import::ImportFromFsResponse>;
+        using TResult = std::conditional_t<isFs, Ydb::Import::ImportFromFsResult, Ydb::Import::ImportFromS3Result>;
+        TResult res;
         auto* operation = response->mutable_operation();
         operation->set_ready(true);
-        operation->set_status(Ydb::StatusIds::SUCCESS);
-        operation->set_id("ydb://import/6?id=1&kind=s3");
+        operation->set_status(ErrorStatus);
+        if (ErrorStatus != Ydb::StatusIds::SUCCESS) {
+            operation->add_issues()->set_message("Secret import rejected");
+            return grpc::Status();
+        }
+        operation->set_id(isFs ? "ydb://import/6?id=1&kind=fs" : "ydb://import/6?id=1&kind=s3");
         operation->mutable_result()->PackFrom(res);
         return grpc::Status();
     }
@@ -92,19 +117,37 @@ public:
         CheckExcludeRegexps(settings);
     }
 
-    void CheckItems(const Ydb::Import::ImportFromS3Request* request) {
+    static const TString& SourcePrefix(const Ydb::Import::ImportFromS3Settings::Item& item) {
+        return item.source_prefix();
+    }
+
+    static const TString& SourcePrefix(const Ydb::Import::ImportFromFsSettings::Item& item) {
+        return item.source_path();
+    }
+
+    static const TString& SourcePath(const Ydb::Import::ImportFromS3Settings::Item& item) {
+        return item.source_path();
+    }
+
+    static const TString& SourcePath(const Ydb::Import::ImportFromFsSettings::Item& item) {
+        return item.source_path_db();
+    }
+
+    template <typename TRequest>
+    void CheckItems(const TRequest* request) {
         const auto& settings = request->settings();
+        CHECK_EXP(settings.no_secrets() == NoSecrets, "Incorrect no_secrets value");
         CHECK_EXP(settings.items_size() == static_cast<int>(Items.size()),
             "Items size does not match. settings.items_size(): " << settings.items_size() << ". Items.size(): " << Items.size());
         for (int i = 0; i < settings.items_size() && i < static_cast<int>(Items.size()); ++i) {
             const auto& item = settings.items(i);
             const auto& expected = Items[i];
-            CHECK_EXP(item.source_prefix() == expected.SourcePrefix,
-                "Incorrect item source prefix at " << i << ": \"" << item.source_prefix() << "\" instead of \"" << expected.SourcePrefix << "\"");
+            CHECK_EXP(SourcePrefix(item) == expected.SourcePrefix,
+                "Incorrect item source prefix at " << i << ": \"" << SourcePrefix(item) << "\" instead of \"" << expected.SourcePrefix << "\"");
             CHECK_EXP(item.destination_path() == expected.DestinationPath,
                 "Incorrect item destination path at " << i << ": \"" << item.destination_path() << "\" instead of \"" << expected.DestinationPath << "\"");
-            CHECK_EXP(item.source_path() == expected.SourcePath,
-                "Incorrect item source path at " << i << ": \"" << item.source_path() << "\" instead of \"" << expected.SourcePath << "\"");
+            CHECK_EXP(SourcePath(item) == expected.SourcePath,
+                "Incorrect item source path at " << i << ": \"" << SourcePath(item) << "\" instead of \"" << expected.SourcePath << "\"");
         }
     }
 
@@ -157,6 +200,8 @@ public:
         CommonDestinationPath.clear();
         SymmetricKey.clear();
         NoACL = false;
+        NoSecrets = false;
+        ErrorStatus = Ydb::StatusIds::SUCCESS;
         SkipChecksumValidation = false;
         IndexPopulationMode = Ydb::Import::ImportFromS3Settings::INDEX_POPULATION_MODE_BUILD;
         ExcludeRegexps.clear();
@@ -196,6 +241,16 @@ public:
 
     TImportImpl& ExpectNoImportCall() {
         ExpectedImportCalls = 0;
+        return *this;
+    }
+
+    TImportImpl& ExpectNoSecrets(const bool value) {
+        NoSecrets = value;
+        return *this;
+    }
+
+    TImportImpl& ReplyWithError(Ydb::StatusIds::StatusCode status) {
+        ErrorStatus = status;
         return *this;
     }
 
@@ -289,6 +344,8 @@ public:
     TString CommonDestinationPath;
     TString SymmetricKey;
     bool NoACL = false;
+    bool NoSecrets = false;
+    Ydb::StatusIds::StatusCode ErrorStatus = Ydb::StatusIds::SUCCESS;
     bool SkipChecksumValidation = false;
     Ydb::Import::ImportFromS3Settings::IndexPopulationMode IndexPopulationMode = Ydb::Import::ImportFromS3Settings::INDEX_POPULATION_MODE_BUILD;
     std::vector<TString> ExcludeRegexps;
@@ -305,6 +362,35 @@ class TImportFixture : public TCliTestFixture {
     }
 
 public:
+    TList<TString> ImportArgs(const bool nfs, const TList<TString>& options,
+        const bool root
+    ) {
+        TList<TString> args = {"-e", GetEndpoint(), "-d", GetDatabase(), "import"};
+        auto& service = Service<TImportImpl>();
+        if (nfs) {
+            args.insert(args.end(), {"nfs", "--fs-path", "/shared/backup"});
+            service.ExpectCommonSourcePrefix("/shared/backup");
+        } else {
+            args.insert(args.end(), {"s3", "--bucket", TEST_BUCKET, "--s3-endpoint", TEST_S3_ENDPOINT,
+                "--access-key", "test-key", "--secret-key", "test-access-key"});
+            service
+                .ExpectBucket(TEST_BUCKET)
+                .ExpectS3Endpoint(TEST_S3_ENDPOINT)
+                .ExpectS3AccessKey("test-key")
+                .ExpectS3SecretKey("test-access-key");
+            if (root) {
+                args.insert(args.end(), {"--source-prefix", "backup"});
+                service.ExpectCommonSourcePrefix("backup");
+            }
+        }
+        if (root) {
+            args.insert(args.end(), {"--destination-path", GetDatabase() + "/restored"});
+            service.ExpectCommonDestinationPath(GetDatabase() + "/restored");
+        }
+        args.insert(args.end(), options.begin(), options.end());
+        return args;
+    }
+
     NKikimr::NWrappers::NTestHelpers::TS3Mock& S3Mock() {
         if (!S3Mock_) {
             S3Port_ = GetPortManager().GetPort();
@@ -319,18 +405,117 @@ public:
         return TStringBuilder() << "localhost:" << S3Port_;
     }
 
-    void PutS3Object(const TString& key, const TString& value = {}) {
+    void PutS3Object(const TString& key, const TString& value) {
         S3Mock().GetData()[key] = value;
     }
 
     void PutS3TableExport(const TString& prefix) {
-        PutS3Object("/" + TEST_BUCKET + "/" + prefix + "/scheme.pb");
+        PutS3Object("/" + TEST_BUCKET + "/" + prefix + "/scheme.pb", /* value */ {});
     }
 
 private:
     TMaybe<NKikimr::NWrappers::NTestHelpers::TS3Mock> S3Mock_;
     ui16 S3Port_ = 0;
 };
+
+Y_UNIT_TEST_SUITE(ImportSecretsOptions) {
+    Y_UNIT_TEST_TWIN_F(NoSecretsOption, IsFs, TImportFixture) {
+        for (const bool noSecrets : {false, true}) {
+            auto args = ImportArgs(IsFs, /* options */ {}, /* root */ true);
+            if (noSecrets) {
+                args.push_back("--no-secrets");
+                Service<TImportImpl>().ExpectNoSecrets(true);
+            }
+            RunCli(std::move(args));
+        }
+    }
+
+    Y_UNIT_TEST_TWIN_F(NoSecretsTakesNoValue, IsFs, TImportFixture) {
+        auto args = ImportArgs(IsFs, {"--no-secrets=false"}, /* root */ true);
+        Service<TImportImpl>().ExpectNoImportCall();
+        ExpectFail();
+        TString error;
+        RunCli(std::move(args), /* env */ {}, /* profileFileContent */ {}, &error);
+        UNIT_ASSERT_STRING_CONTAINS(error, "no-secrets");
+    }
+}
+
+Y_UNIT_TEST_SUITE(ImportSecretsErrors) {
+    Y_UNIT_TEST_TWIN_F(NoAclSettingsAreForwarded, IsFs, TImportFixture) {
+        for (const bool noSecrets : {false, true}) {
+            auto args = ImportArgs(IsFs, {"--no-acl"}, /* root */ true);
+            Service<TImportImpl>().ExpectNoACL(true);
+            if (noSecrets) {
+                args.push_back("--no-secrets");
+                Service<TImportImpl>().ExpectNoSecrets(true);
+            }
+            RunCli(std::move(args));
+        }
+    }
+
+    Y_UNIT_TEST_TWIN_F(PreconditionFailureDoesNotRetry, IsFs, TImportFixture) {
+        auto args = ImportArgs(IsFs, {"--include", "secret"}, /* root */ true);
+        Service<TImportImpl>()
+            .ExpectItem("", "", "secret")
+            .ReplyWithError(Ydb::StatusIds::PRECONDITION_FAILED);
+        ExpectFail();
+        TString error;
+        RunCli(std::move(args), /* env */ {}, /* profileFileContent */ {}, &error);
+        UNIT_ASSERT_STRING_CONTAINS(error, "PRECONDITION_FAILED");
+        UNIT_ASSERT_STRING_CONTAINS(error, "Secret import rejected");
+    }
+}
+
+Y_UNIT_TEST_SUITE(ImportSecretsSelection) {
+    Y_UNIT_TEST_F(NoSecretsInClientListing, TImportFixture) {
+        for (const bool noSecrets : {false, true}) {
+            PutS3TableExport("backup/table");
+            PutS3Object("/" + TEST_BUCKET + "/backup/secret/secret.pb", /* value */ {});
+            const TString endpoint = GetS3Endpoint();
+            auto args = ImportArgs(/* nfs */ false, /* options */ {}, /* root */ false);
+            // Use the local object listing in the --item path, rather than server expansion.
+            for (auto it = args.begin(); it != args.end(); ++it) {
+                if (*it == TEST_S3_ENDPOINT) {
+                    *it = endpoint;
+                }
+            }
+            args.insert(args.end(), {"--scheme", "http", "--use-virtual-addressing", "false",
+                "--item", "src=backup,dst=/test_database/restored"});
+            auto& service = Service<TImportImpl>();
+            service
+                .ExpectS3Endpoint(endpoint)
+                .ExpectScheme(Ydb::Import::ImportFromS3Settings::HTTP)
+                .ExpectDisableVirtualAddressing(true);
+            if (!noSecrets) {
+                service.ExpectItem("backup/secret", "/test_database/restored/secret");
+            }
+            service.ExpectItem("backup/table", "/test_database/restored/table");
+            if (noSecrets) {
+                args.push_back("--no-secrets");
+                service.ExpectNoSecrets(true);
+            }
+            RunCli(std::move(args));
+        }
+    }
+
+    Y_UNIT_TEST_F(ExcludedSecretsDoNotStartImport, TImportFixture) {
+        PutS3Object("/" + TEST_BUCKET + "/only/secret/secret.pb", /* value */ {});
+        const TString endpoint = GetS3Endpoint();
+        auto args = ImportArgs(/* nfs */ false, /* options */ {}, /* root */ false);
+        for (auto& arg : args) {
+            if (arg == TEST_S3_ENDPOINT) {
+                arg = endpoint;
+            }
+        }
+        args.insert(args.end(), {"--scheme", "http", "--use-virtual-addressing", "false",
+            "--item", "src=only,dst=/test_database/restored", "--no-secrets"});
+        Service<TImportImpl>().ExpectNoImportCall();
+        ExpectFail();
+        TString error;
+        RunCli(std::move(args), /* env */ {}, /* profileFileContent */ {}, &error);
+        UNIT_ASSERT_STRING_CONTAINS(error, "No objects to import: the list of objects is empty after applying all filters");
+    }
+}
 
 Y_UNIT_TEST_SUITE(ImportTest) {
     Y_UNIT_TEST_F(PassS3Parameters, TImportFixture) {
@@ -350,6 +535,7 @@ Y_UNIT_TEST_SUITE(ImportTest) {
             .ExpectCommonDestinationPath("/test_database/import-root")
             .ExpectSymmetricKey(encryptionKey)
             .ExpectNoACL(true)
+            .ExpectNoSecrets(true)
             .ExpectSkipChecksumValidation(true)
             .ExpectIndexPopulationMode(Ydb::Import::ImportFromS3Settings::INDEX_POPULATION_MODE_IMPORT);
             // Exclude regexps are not yet passed to the server since it is a new feature that can be absent on the server.
@@ -373,6 +559,7 @@ Y_UNIT_TEST_SUITE(ImportTest) {
                 "--retries", "42",
                 "--use-virtual-addressing", "false",
                 "--encryption-key-file", encryptionKeyFile,
+                "--no-secrets",
                 "--no-acl",
                 "--skip-checksum-validation",
                 "--index-population-mode", "Import",
@@ -464,9 +651,9 @@ Y_UNIT_TEST_SUITE(ImportTest) {
         PutS3TableExport("source/prefix/keep/by_customer/indexImplTable");
         PutS3TableExport("source/prefix/skip");
         PutS3TableExport("source/standalone");
-        PutS3Object("/" + TEST_BUCKET + "/source/prefix/keep/data_00.csv");
-        PutS3Object("/" + TEST_BUCKET + "/source/prefix/report/create_view.sql");
-        PutS3Object("/" + TEST_BUCKET + "/source/prefix/updates/create_topic.pb");
+        PutS3Object("/" + TEST_BUCKET + "/source/prefix/keep/data_00.csv", /* value */ {});
+        PutS3Object("/" + TEST_BUCKET + "/source/prefix/report/create_view.sql", /* value */ {});
+        PutS3Object("/" + TEST_BUCKET + "/source/prefix/updates/create_topic.pb", /* value */ {});
 
         const TString s3Endpoint = GetS3Endpoint();
 

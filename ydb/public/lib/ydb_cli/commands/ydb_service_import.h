@@ -50,6 +50,7 @@ protected:
     ui32 NumberOfRetries = 10;
     NImport::EIndexPopulationMode IndexPopulationMode = NImport::EIndexPopulationMode::Build;
     bool NoACL = false;
+    bool NoSecrets = false;
     bool SkipChecksumValidation = false;
     TString CommonSourcePrefix;
     TString CommonDestinationPath;
