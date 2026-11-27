@@ -319,6 +319,8 @@ void TCommandExportBase::Config(TConfig& config) {
             .RequiredArgument("BOOL").StoreResult<bool>(&IncludeIndexData).DefaultValue("false");
     }
 
+    config.Opts->AddLongOption("no-secrets", "Exclude schema secrets from export").StoreTrue(&NoSecrets);
+
     {
         TStringBuilder encryptionAlgorithmHelp;
         encryptionAlgorithmHelp << "Encryption algorithm. Supported values: ";
@@ -442,6 +444,7 @@ int TCommandExportBase::Run(TConfig& config, TSettings& settings) {
     }
 
     settings.IncludeIndexData(IncludeIndexData);
+    settings.NoSecrets(NoSecrets);
 
     // YDB supported recursive directories handling along with --destination-prefix option.
     // So if we use it, then we can suppose that YDB already supports expanding of items.
@@ -462,9 +465,13 @@ int TCommandExportBase::Run(TConfig& config, TSettings& settings) {
     TTableClient tableClient(driver);
 
     if (expandItems) {
+        const auto filter = [this](const TSchemeEntry& entry) {
+            return FilterAllSupportedSchemeObjects(entry)
+                || (!NoSecrets && entry.Type == ESchemeEntryType::Secret);
+        };
         TString relativeRoot = CommonSourcePath ? CommonSourcePath : config.Database;
         NConsoleClient::AdjustPath(relativeRoot, config);
-        ExpandItems(schemeClient, tableClient, settings, ExclusionPatterns, FilterAllSupportedSchemeObjects, relativeRoot);
+        ExpandItems(schemeClient, tableClient, settings, ExclusionPatterns, filter, relativeRoot);
         if (settings.Item_.empty()) {
             if (!ExclusionPatterns.empty()) {
                 Cerr << "No items to export after applying exclude filters" << Endl;

@@ -100,6 +100,7 @@ TExportToS3Response::TExportToS3Response(TStatus&& status, Ydb::Operations::Oper
     Metadata_.Settings.Description(metadata.settings().description());
     Metadata_.Settings.NumberOfRetries(metadata.settings().number_of_retries());
     Metadata_.Settings.IncludeIndexData(metadata.settings().include_index_data());
+    Metadata_.Settings.NoSecrets(metadata.settings().no_secrets());
 
     if (!metadata.settings().compression().empty()) {
         Metadata_.Settings.Compression(metadata.settings().compression());
@@ -141,6 +142,7 @@ TExportToFsResponse::TExportToFsResponse(TStatus&& status, Ydb::Operations::Oper
     Metadata_.Settings.Description(metadata.settings().description());
     Metadata_.Settings.NumberOfRetries(metadata.settings().number_of_retries());
     Metadata_.Settings.IncludeIndexData(metadata.settings().include_index_data());
+    Metadata_.Settings.NoSecrets(metadata.settings().no_secrets());
 
     if (!metadata.settings().compression().empty()) {
         Metadata_.Settings.Compression(metadata.settings().compression());
@@ -279,6 +281,7 @@ TFuture<TExportToS3Response> TExportClient::ExportToS3(const TExportToS3Settings
 
     request.mutable_settings()->set_disable_virtual_addressing(!settings.UseVirtualAddressing_);
     request.mutable_settings()->set_include_index_data(settings.IncludeIndexData_);
+    request.mutable_settings()->set_no_secrets(settings.NoSecrets_);
 
     if (settings.EncryptionAlgorithm_.empty() != settings.SymmetricKey_.empty()) {
         throw TContractViolation("Encryption algorithm and symmetric key must be set together");
@@ -324,6 +327,7 @@ TFuture<TExportToFsResponse> TExportClient::ExportToFs(const TExportToFsSettings
     }
 
     request.mutable_settings()->set_include_index_data(settings.IncludeIndexData_);
+    request.mutable_settings()->set_no_secrets(settings.NoSecrets_);
 
     if (settings.EncryptionAlgorithm_.empty() != settings.SymmetricKey_.empty()) {
         throw TContractViolation("Encryption algorithm and symmetric key must be set together");

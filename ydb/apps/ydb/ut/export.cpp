@@ -2,6 +2,8 @@
 
 #include <ydb/public/api/grpc/ydb_export_v1.grpc.pb.h>
 
+#include <ydb/library/testlib/helpers.h>
+
 #include <library/cpp/json/json_reader.h>
 
 #include <type_traits>
@@ -58,6 +60,7 @@ public:
     template <typename TRequest>
     void CheckItems(const TRequest* request) {
         const auto& settings = request->settings();
+        CHECK_EXP(settings.no_secrets() == NoSecrets, "Incorrect no_secrets value");
         CHECK_EXP(settings.items_size() == static_cast<int>(Items.size()),
             "Items size does not match. settings.items_size(): " << settings.items_size() << ". ExpectedItems.size(): " << Items.size());
         for (int i = 0; i < settings.items_size() && i < static_cast<int>(Items.size()); ++i) {
@@ -97,9 +100,9 @@ public:
         TResult res;
         auto* operation = response->mutable_operation();
         operation->set_ready(true);
-        if (BadRequestMessage) {
-            operation->set_status(Ydb::StatusIds::BAD_REQUEST);
-            operation->add_issues()->set_message(BadRequestMessage);
+        if (ErrorStatus != Ydb::StatusIds::SUCCESS) {
+            operation->set_status(ErrorStatus);
+            operation->add_issues()->set_message(ErrorMessage);
             return grpc::Status();
         }
         operation->set_status(Ydb::StatusIds::SUCCESS);
@@ -132,10 +135,12 @@ public:
         EncryptionAlgorithm.clear();
         SymmetricKey.clear();
         IncludeIndexData = false;
+        NoSecrets = false;
         ExcludeRegexps.clear();
         ExpectedExportCalls = 1;
         ExportCalls = 0;
-        BadRequestMessage.clear();
+        ErrorStatus = Ydb::StatusIds::SUCCESS;
+        ErrorMessage.clear();
     }
 
     TExportImpl& ExpectItem(TString srcPath, TString dstPrefix) {
@@ -149,7 +154,12 @@ public:
     }
 
     TExportImpl& ReplyWithBadRequest(TString message) {
-        BadRequestMessage = std::move(message);
+        return ReplyWithError(Ydb::StatusIds::BAD_REQUEST, std::move(message));
+    }
+
+    TExportImpl& ReplyWithError(Ydb::StatusIds::StatusCode status, TString message) {
+        ErrorStatus = status;
+        ErrorMessage = std::move(message);
         return *this;
     }
 
@@ -234,6 +244,11 @@ public:
         return *this;
     }
 
+    TExportImpl& ExpectNoSecrets(const bool noSecrets) {
+        NoSecrets = noSecrets;
+        return *this;
+    }
+
     TExportImpl& ExpectExcludeRegexp(TString excludeRegexp) {
         ExcludeRegexps.emplace_back(std::move(excludeRegexp));
         return *this;
@@ -257,10 +272,12 @@ public:
     TString EncryptionAlgorithm;
     TString SymmetricKey;
     bool IncludeIndexData = false;
+    bool NoSecrets = false;
     std::vector<TString> ExcludeRegexps;
     int ExpectedExportCalls = 1;
     int ExportCalls = 0;
-    TString BadRequestMessage;
+    Ydb::StatusIds::StatusCode ErrorStatus = Ydb::StatusIds::SUCCESS;
+    TString ErrorMessage;
 };
 
 class TTableImpl : public TMockTableService {
@@ -300,6 +317,20 @@ class TExportFixture : public TCliTestFixture {
     }
 
 public:
+    TList<TString> ExportArgs(const bool nfs, const TList<TString>& options) {
+        TList<TString> args;
+        if (nfs) {
+            args = {"-e", GetEndpoint(), "-d", GetDatabase(), "export", "nfs", "--fs-path", "/dst"};
+        } else {
+            args = S3ExportArgs({});
+            Service<TExportImpl>().ExpectBucket(TEST_BUCKET).ExpectS3Endpoint(TEST_S3_ENDPOINT)
+                .ExpectS3AccessKey("test-key").ExpectS3SecretKey("test-access-key");
+        }
+        Service<TExportImpl>().ExpectCommonDstPrefix(nfs ? "/dst" : "dst");
+        args.insert(args.end(), options.begin(), options.end());
+        return args;
+    }
+
     TList<TString> S3ExportArgs(const TList<TString>& options) {
         TList<TString> args = {
             "-e", GetEndpoint(), "-d", GetDatabase(), "export", "s3",
@@ -311,6 +342,128 @@ public:
         return args;
     }
 };
+
+Y_UNIT_TEST_SUITE(ExportSecretsOptions) {
+    Y_UNIT_TEST_TWIN_F(NoSecretsOption, IsFs, TExportFixture) {
+        for (const bool noSecrets : {false, true}) {
+            auto args = ExportArgs(IsFs, /* options */ {});
+            if (noSecrets) {
+                args.push_back("--no-secrets");
+                Service<TExportImpl>().ExpectNoSecrets(true);
+            }
+            RunCli(std::move(args));
+        }
+    }
+
+    Y_UNIT_TEST_TWIN_F(NoSecretsTakesNoValue, IsFs, TExportFixture) {
+        auto args = ExportArgs(IsFs, {"--no-secrets=false"});
+        Service<TExportImpl>().ExpectNoExportCall();
+        ExpectFail();
+        TString error;
+        RunCli(std::move(args), /* env */ {}, /* profileFileContent */ {}, &error);
+        UNIT_ASSERT_STRING_CONTAINS(error, "no-secrets");
+    }
+}
+
+Y_UNIT_TEST_SUITE(ExportSecretsSelection) {
+    Y_UNIT_TEST_TWIN_F(NoSecretsInClientTree, IsFs, TExportFixture) {
+        for (const bool noSecrets : {false, true}) {
+            auto args = ExportArgs(IsFs, {"--exclude", "skip"});
+            Service<TSchemeImpl>()
+                .ExpectListDirectory(GetDatabase())
+                .ExpectChild(GetDatabase(), "secret", Ydb::Scheme::Entry::SECRET)
+                // --exclude "skip" must always keep this secret out of the export.
+                .ExpectChild(GetDatabase(), "skip_secret", Ydb::Scheme::Entry::SECRET)
+                .ExpectChild(GetDatabase(), "nested", Ydb::Scheme::Entry::DIRECTORY)
+                .ExpectListDirectory(GetDatabase() + "/nested")
+                .ExpectChild(GetDatabase() + "/nested", "secret", Ydb::Scheme::Entry::SECRET);
+            auto& service = Service<TExportImpl>();
+            if (noSecrets) {
+                args.push_back("--no-secrets");
+                service.ExpectNoSecrets(true);
+            }
+            if (noSecrets) {
+                service.ExpectNoExportCall();
+                ExpectFail();
+            } else {
+                service
+                    .ExpectItem(GetDatabase() + "/secret", IsFs ? "" : "dst/secret")
+                    .ExpectItem(GetDatabase() + "/nested/secret", IsFs ? "" : "dst/nested/secret");
+            }
+            TString error;
+            RunCli(std::move(args), /* env */ {}, /* profileFileContent */ {}, &error);
+            if (noSecrets) {
+                UNIT_ASSERT_STRING_CONTAINS(error, "No items to export after applying exclude filters");
+            }
+        }
+    }
+
+    Y_UNIT_TEST_TWIN_F(ExplicitSecretClientSelection, IsFs, TExportFixture) {
+        // --exclude forces client-side selection; "nothing" does not match the secret.
+        for (const bool noSecrets : {false, true}) {
+            auto args = ExportArgs(IsFs, {"--item", "src=secret,dst=chosen", "--exclude", "nothing"});
+            Service<TSchemeImpl>().ExpectListDirectory(GetDatabase() + "/secret", Ydb::Scheme::Entry::SECRET);
+            auto& service = Service<TExportImpl>();
+            if (noSecrets) {
+                args.push_back("--no-secrets");
+                service.ExpectNoSecrets(true);
+            }
+            if (noSecrets) {
+                service.ExpectNoExportCall();
+                ExpectFail();
+            } else {
+                service.ExpectItem(GetDatabase() + "/secret", "chosen");
+            }
+            TString error;
+            RunCli(std::move(args), /* env */ {}, /* profileFileContent */ {}, &error);
+            if (noSecrets) {
+                UNIT_ASSERT_STRING_CONTAINS(error, "No items to export after applying exclude filters");
+            }
+        }
+    }
+}
+
+Y_UNIT_TEST_SUITE(ExportSecretsExclusions) {
+    Y_UNIT_TEST_QUAD_F(SecretsOnlyClientSelectionDoesNotExportWholeDatabase, IsFs, ExcludeByOption, TExportFixture) {
+        auto args = ExportArgs(IsFs, {"--exclude", ExcludeByOption ? "nothing" : "secret"});
+        if (ExcludeByOption) {
+            args.insert(args.end(), {"--no-secrets"});
+        }
+        Service<TSchemeImpl>()
+            .ExpectListDirectory(GetDatabase())
+            .ExpectChild(GetDatabase(), "secret", Ydb::Scheme::Entry::SECRET);
+        Service<TExportImpl>().ExpectNoExportCall();
+        ExpectFail();
+        TString error;
+        RunCli(std::move(args), /* env */ {}, /* profileFileContent */ {}, &error);
+        UNIT_ASSERT_STRING_CONTAINS(error, "No items to export after applying exclude filters");
+    }
+
+    Y_UNIT_TEST_TWIN_F(RelativeExclusionMatchesServerTree, IsFs, TExportFixture) {
+        auto args = ExportArgs(IsFs, {"--exclude", "^secret$"});
+        Service<TSchemeImpl>().ExpectListDirectory(GetDatabase())
+            .ExpectChild(GetDatabase(), "secret", Ydb::Scheme::Entry::SECRET)
+            .ExpectChild(GetDatabase(), "nested", Ydb::Scheme::Entry::DIRECTORY)
+            .ExpectListDirectory(GetDatabase() + "/nested")
+            .ExpectChild(GetDatabase() + "/nested", "secret", Ydb::Scheme::Entry::SECRET);
+        Service<TExportImpl>().ExpectItem(GetDatabase() + "/nested/secret", IsFs ? "" : "dst/nested/secret");
+        RunCli(std::move(args));
+    }
+}
+
+Y_UNIT_TEST_SUITE(ExportSecretsErrors) {
+    Y_UNIT_TEST_TWIN_F(PreconditionFailureDoesNotRetrySelection, IsFs, TExportFixture) {
+        auto args = ExportArgs(IsFs, {"--include", "secret"});
+        Service<TExportImpl>()
+            .ExpectItem(GetDatabase() + "/secret", "")
+            .ReplyWithError(Ydb::StatusIds::PRECONDITION_FAILED, "Schema secrets export is not allowed");
+        ExpectFail();
+        TString error;
+        RunCli(std::move(args), /* env */ {}, /* profileFileContent */ {}, &error);
+        UNIT_ASSERT_STRING_CONTAINS(error, "PRECONDITION_FAILED");
+        UNIT_ASSERT_STRING_CONTAINS(error, "Schema secrets export is not allowed");
+    }
+}
 
 Y_UNIT_TEST_SUITE(ExportTest) {
     Y_UNIT_TEST_F(BadRequestDoesNotRetryWithTablesOnly, TExportFixture) {

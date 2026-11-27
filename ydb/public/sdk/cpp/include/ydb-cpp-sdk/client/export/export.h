@@ -113,6 +113,8 @@ struct TExportToS3Settings : public TOperationRequestSettings<TExportToS3Setting
     FLUENT_SETTING_OPTIONAL(std::string, SourcePath);
     FLUENT_SETTING_OPTIONAL(std::string, DestinationPrefix);
     FLUENT_SETTING_DEFAULT(bool, IncludeIndexData, false);
+    // Exclude schema secrets from server file backups.
+    FLUENT_SETTING_DEFAULT(bool, NoSecrets, false);
     FLUENT_SETTING_VECTOR(std::string, ExcludeRegexp);
 
     using FormatVariant = std::variant<TYdbDumpFormat, TParquetFormat>;
@@ -162,6 +164,8 @@ struct TExportToFsSettings : public TOperationRequestSettings<TExportToFsSetting
     FLUENT_SETTING_OPTIONAL(std::string, Compression);
     FLUENT_SETTING_OPTIONAL(std::string, SourcePath);
     FLUENT_SETTING_DEFAULT(bool, IncludeIndexData, false);
+    // Exclude schema secrets from server file backups.
+    FLUENT_SETTING_DEFAULT(bool, NoSecrets, false);
     FLUENT_SETTING_VECTOR(std::string, ExcludeRegexp);
 
     TSelf& SymmetricEncryption(const std::string& algorithm, const std::string& key) {

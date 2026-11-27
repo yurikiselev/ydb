@@ -71,6 +71,7 @@ protected:
     ui32 NumberOfRetries = 10;
     TString Compression;
     bool IncludeIndexData = false;
+    bool NoSecrets = false;
     TString CommonSourcePath;
     TString CommonDestinationPrefix;
 

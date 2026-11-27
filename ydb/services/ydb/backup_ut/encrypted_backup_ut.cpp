@@ -1359,7 +1359,7 @@ protected:
             NExport::TExportToFsSettings settings;
             settings
                 .BasePath(basePath)
-                .AppendExcludeRegexp("^(id|key|id2|key2)$")
+                .NoSecrets(true)
                 .SymmetricEncryption(NExport::TExportToS3Settings::TEncryptionAlgorithm::AES_128_GCM, "Cool random key!");
 
             auto res = YdbExportClient().ExportToFs(settings).GetValueSync();
@@ -1367,7 +1367,7 @@ protected:
         } else {
             NExport::TExportToS3Settings settings = MakeExportSettings("", "Prefix");
             settings
-                .AppendExcludeRegexp("^(id|key|id2|key2)$")
+                .NoSecrets(true)
                 .SymmetricEncryption(NExport::TExportToS3Settings::TEncryptionAlgorithm::AES_128_GCM, "Cool random key!");
 
             auto res = YdbExportClient().ExportToS3(settings).GetValueSync();
