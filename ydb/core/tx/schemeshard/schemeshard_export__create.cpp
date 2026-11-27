@@ -51,6 +51,7 @@ bool IsPathTypeSchemeObject(const NKikimr::NSchemeShard::TExportInfo::TItem& ite
     case NKikimrSchemeOp::EPathTypeExternalDataSource:
     case NKikimrSchemeOp::EPathTypeExternalTable:
     case NKikimrSchemeOp::EPathTypeSysView:
+    case NKikimrSchemeOp::EPathTypeSecret:
         return true;
     default:
         return false;
@@ -269,6 +270,14 @@ struct TSchemeShard::TExport::TTxCreate: public TSchemeShard::TXxport::TTxBase {
                     TStringBuilder() << "Failed item check: " << explain
                 );
             }
+            if (const auto* secret = FindIfPtr(exportInfo->Items, [](const auto& item) {
+                return item.SourcePathType == NKikimrSchemeOp::EPathTypeSecret;
+            })) {
+                if (!exportInfo->EnablePermissions) {
+                    return Reply(std::move(response), Ydb::StatusIds::PRECONDITION_FAILED,
+                        TStringBuilder() << secret->SourcePathName << ": Schema secrets export requires EnablePermissionsExport");
+                }
+            }
             return false;
         };
 
@@ -397,6 +406,10 @@ private:
             }
 
             if constexpr (std::is_same_v<TSettings, Ydb::Export::ExportToYtSettings>) {
+                if (path.Base()->IsSecret()) {
+                    explain = "Schema secret export to YT is not supported";
+                    return false;
+                }
                 if (path.Base()->IsKesus()) {
                     explain = "Coordination node export to YT is not supported";
                     return false;
@@ -619,8 +632,14 @@ private:
                 iv = NBackup::TEncryptionIV::FromBinaryString(exportInfo.ExportMetadata.GetSchemaMapping(itemIdx).GetIV());
             }
 
+            if (item.SourcePathType == NKikimrSchemeOp::EPathTypeSecret) {
+                // Audit each secret separately.
+                AuditLogExportSecret(exportInfo, item.SourcePathName, Self);
+            }
+
             item.SchemeUploader = ctx.Register(CreateSchemeUploader(
                 Self->SelfId(), exportInfo.Id, itemIdx, item.SourcePathId,
+                item.SourcePathType,
                 exportSettings, databaseRoot, std::move(metadata),
                 exportInfo.EnablePermissions, exportInfo.EnableChecksums,
                 iv

@@ -248,6 +248,23 @@ bool BuildSysViewScheme(
     return NYdb::NBackup::PrintProto(describeSysViewResult, scheme);
 }
 
+bool BuildSecretScheme(
+    const NKikimrScheme::TEvDescribeSchemeResult& describeResult,
+    TString& scheme,
+    TString& error)
+{
+    const auto& pathDesc = describeResult.GetPathDescription();
+    if (!pathDesc.HasSecretDescription() || !pathDesc.GetSecretDescription().HasValue()) {
+        error = "Secret value is missing from path description";
+        return false;
+    }
+
+    // The target path comes from the dump layout; name and version are local to the source.
+    NKikimrSchemeOp::TSecretDescription secret;
+    secret.SetValue(pathDesc.GetSecretDescription().GetValue());
+    return NYdb::NBackup::PrintProto(secret, scheme);
+}
+
 bool BuildScheme(
     const NKikimrScheme::TEvDescribeSchemeResult& describeResult,
     TString& scheme,
@@ -273,6 +290,8 @@ bool BuildScheme(
             return BuildExternalTableScheme(describeResult, scheme, databaseRoot, error);
         case NKikimrSchemeOp::EPathTypeSysView:
             return BuildSysViewScheme(describeResult, scheme, error);
+        case NKikimrSchemeOp::EPathTypeSecret:
+            return BuildSecretScheme(describeResult, scheme, error);
         default:
             error = TStringBuilder() << "unsupported path type: " << pathType;
             return false;

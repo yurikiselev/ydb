@@ -488,7 +488,11 @@ class TSchemeUploader: public TExportFilesUploader<TSchemeUploader<TSettings>, T
     using TBase = TExportFilesUploader<TThis, TSettings>;
 
     void GetDescription() {
-        this->Send(SchemeShard, new TEvSchemeShard::TEvDescribeScheme(SourcePathId));
+        auto request = MakeHolder<TEvSchemeShard::TEvDescribeScheme>(SourcePathId);
+        if (PathType == NKikimrSchemeOp::EPathTypeSecret) {
+            request->Record.MutableOptions()->SetReturnSecretValue(true);
+        }
+        this->Send(SchemeShard, request.Release());
         this->Become(&TThis::StateDescribe);
     }
 
@@ -689,6 +693,7 @@ public:
         ui64 exportId,
         ui32 itemIdx,
         TPathId sourcePathId,
+        NKikimrSchemeOp::EPathType sourcePathType,
         const TSettings& settings,
         const TString& databaseRoot,
         NBackup::TMetadata metadata,
@@ -701,6 +706,7 @@ public:
         , ExportId(exportId)
         , ItemIdx(itemIdx)
         , SourcePathId(sourcePathId)
+        , PathType(sourcePathType)
         , IV(iv)
         , DatabaseRoot(databaseRoot)
         , EnablePermissions(enablePermissions)
@@ -873,11 +879,12 @@ private:
 
 template <typename TSettings>
 IActor* CreateSchemeUploader(TActorId schemeShard, ui64 exportId, ui32 itemIdx, TPathId sourcePathId,
+    NKikimrSchemeOp::EPathType sourcePathType,
     const TSettings& settings, const TString& databaseRoot, NBackup::TMetadata metadata,
     bool enablePermissions, bool enableChecksums, const TMaybe<NBackup::TEncryptionIV>& iv
 ) {
-    return new TSchemeUploader(schemeShard, exportId, itemIdx, sourcePathId, settings, databaseRoot,
-        std::move(metadata), enablePermissions, enableChecksums, iv);
+    return new TSchemeUploader(schemeShard, exportId, itemIdx, sourcePathId, sourcePathType,
+        settings, databaseRoot, std::move(metadata), enablePermissions, enableChecksums, iv);
 }
 
 template <typename TSettings>
@@ -890,12 +897,14 @@ NActors::IActor* CreateExportMetadataUploader(NActors::TActorId schemeShard, ui6
 
 template IActor* CreateSchemeUploader<Ydb::Export::ExportToS3Settings>(
     TActorId schemeShard, ui64 exportId, ui32 itemIdx, TPathId sourcePathId,
+    NKikimrSchemeOp::EPathType sourcePathType,
     const Ydb::Export::ExportToS3Settings& settings, const TString& databaseRoot, NBackup::TMetadata metadata,
     bool enablePermissions, bool enableChecksums, const TMaybe<NBackup::TEncryptionIV>& iv
 );
 
 template IActor* CreateSchemeUploader<Ydb::Export::ExportToFsSettings>(
     TActorId schemeShard, ui64 exportId, ui32 itemIdx, TPathId sourcePathId,
+    NKikimrSchemeOp::EPathType sourcePathType,
     const Ydb::Export::ExportToFsSettings& settings, const TString& databaseRoot, NBackup::TMetadata metadata,
     bool enablePermissions, bool enableChecksums, const TMaybe<NBackup::TEncryptionIV>& iv
 );

@@ -74,6 +74,9 @@ enum class EBackupFileType : unsigned char {
 
     // System view
     SysViewDescription = 10,
+
+    // Schema secret
+    SecretDescription = 10,
 };
 
 struct TEncryptionIV {
