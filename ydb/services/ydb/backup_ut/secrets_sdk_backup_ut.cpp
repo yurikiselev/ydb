@@ -167,6 +167,36 @@ public:
         return Server.GetRuntime()->GetAppData().FeatureFlags;
     }
 
+    void InsertSourceRows() {
+        const auto result = Query.ExecuteQuery("UPSERT INTO `/Root/source/table` (key) VALUES (1), (2)",
+            NQuery::TTxControl::BeginTx().CommitTx()).GetValueSync();
+        UNIT_ASSERT_C(result.IsSuccess(), result.GetIssues().ToString());
+    }
+
+    void CheckParquetFiles() const requires (!IsFs) {
+        const TString prefix = TStringBuilder() << "/test_bucket/" << BACKUP << "/";
+        bool foundData = false;
+        for (const auto& [key, content] : S3->GetData()) {
+            if (key.StartsWith(prefix) && key.EndsWith(".parquet")) {
+                UNIT_ASSERT_C(content.StartsWith("PAR1"), "Invalid Parquet header in " << key);
+                foundData = true;
+            }
+        }
+        UNIT_ASSERT_C(foundData, "Expected a Parquet data file under " << prefix);
+    }
+
+    void CheckRestoredRows() {
+        const auto result = Query.ExecuteQuery("SELECT key FROM `/Root/restored/table` ORDER BY key",
+            NQuery::TTxControl::BeginTx().CommitTx()).GetValueSync();
+        UNIT_ASSERT_C(result.IsSuccess(), result.GetIssues().ToString());
+        TResultSetParser rows(result.GetResultSet(0));
+        UNIT_ASSERT(rows.TryNextRow());
+        UNIT_ASSERT_VALUES_EQUAL(rows.ColumnParser("key").GetOptionalUint64().value(), 1);
+        UNIT_ASSERT(rows.TryNextRow());
+        UNIT_ASSERT_VALUES_EQUAL(rows.ColumnParser("key").GetOptionalUint64().value(), 2);
+        UNIT_ASSERT(!rows.TryNextRow());
+    }
+
 private:
     template <typename TSettings>
     void SetS3Settings(TSettings& settings) {
@@ -224,6 +254,27 @@ private:
 
 // Check schema secret backup and restore through the public SDK over S3 and FS.
 Y_UNIT_TEST_SUITE(SchemaSecretsSdkBackup) {
+    Y_UNIT_TEST(RestoresParquetRowsAndSecrets) {
+        auto config = MakeSdkBackupConfig();
+        auto& flags = *config.MutableFeatureFlags();
+        flags.SetEnableExportInParquet(true);
+        flags.SetEnableImportInParquet(true);
+        TSdkSecretBackup</* IsFs */ false> backup(std::move(config));
+        backup.CreateSourceDirectory();
+        backup.CreateSourceSecret();
+        backup.CreateSourceTable();
+        backup.InsertSourceRows();
+
+        backup.Export(backup.ExportSettings(BACKUP, SOURCE).Format(NExport::TParquetFormat().RowGroupSize(1)));
+        backup.CheckParquetFiles();
+        backup.CheckSecretFile(BACKUP, /* expectSecret */ true);
+
+        backup.Restore(backup.ImportSettings(BACKUP, RESTORED), EStatus::SUCCESS);
+        backup.CheckRestoredObjects(/* expectSecret */ true);
+        backup.CheckRestoredRows();
+        backup.CheckRestoredSecretValue();
+    }
+
     Y_UNIT_TEST_TWIN(IncludesSecretsByDefault, IsFs) {
         TSdkSecretBackup<IsFs> backup(MakeSdkBackupConfig());
         backup.CreateSourceDirectory();
