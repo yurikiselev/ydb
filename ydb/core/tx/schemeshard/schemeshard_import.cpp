@@ -412,6 +412,10 @@ void TSchemeShard::PersistImportItemScheme(NIceDb::TNiceDb& db, const TImportInf
         );
     }
 
+    if (item.Secret) {
+        record.Update(NIceDb::TUpdate<Schema::ImportItems::Secret>(item.Secret->SerializeAsString()));
+    }
+
     db.Table<Schema::ImportItems>().Key(importInfo.Id, itemIdx).Update(
         NIceDb::TUpdate<Schema::ImportItems::Metadata>(item.Metadata.Serialize())
     );

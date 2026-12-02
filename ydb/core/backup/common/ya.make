@@ -6,6 +6,7 @@ SRCS(
     export.cpp
     feature_flags.cpp
     fields_wrappers.cpp
+    import.cpp
     metadata.cpp
     omit_backup.cpp
 )

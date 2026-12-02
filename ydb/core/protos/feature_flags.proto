@@ -512,4 +512,5 @@ message TFeatureFlags {
     // Preparation only: unused until the lock-free page cache is integrated.
     optional bool EnableLockFreePageCache = 409 [default = false, (RequireRestart) = true];
     optional bool EnableSecretsExport = 410 [default = false];
+    optional bool EnableSecretsImport = 411 [default = false];
 }

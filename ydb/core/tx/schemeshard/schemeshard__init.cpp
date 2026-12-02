@@ -5351,6 +5351,11 @@ struct TSchemeShard::TTxInit : public TTransactionBase<TSchemeShard> {
                         Y_ABORT_UNLESS(ParseFromStringNoSizeLimit(kesus, rowset.GetValue<Schema::ImportItems::Kesus>()));
                         item.Kesus = std::move(kesus);
                     }
+                    if (rowset.HaveValue<Schema::ImportItems::Secret>()) {
+                        NKikimrSchemeOp::TSecretDescription secret;
+                        Y_ABORT_UNLESS(ParseFromStringNoSizeLimit(secret, rowset.GetValue<Schema::ImportItems::Secret>()));
+                        item.Secret = std::move(secret);
+                    }
                     item.WaitTxId = rowset.GetValueOrDefault<Schema::ImportItems::WaitTxId>(InvalidTxId);
                     item.NextIndexIdx = rowset.GetValueOrDefault<Schema::ImportItems::NextIndexIdx>(0);
                     item.NextChangefeedIdx = rowset.GetValueOrDefault<Schema::ImportItems::NextChangefeedIdx>(0);

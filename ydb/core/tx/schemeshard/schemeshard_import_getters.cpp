@@ -28,6 +28,9 @@
 
 #include <library/cpp/json/json_reader.h>
 
+#include <google/protobuf/io/tokenizer.h>
+#include <google/protobuf/text_format.h>
+
 #include <util/generic/hash_set.h>
 #include <util/stream/file.h>
 #include <util/system/fs.h>
@@ -412,6 +415,10 @@ class TSchemeGetter: public TGetterFromS3<TSchemeGetter> {
         return schemeKey.EndsWith(NYdb::NDump::NFiles::CreateExternalTable().FileName);
     }
 
+    static bool IsSecret(TStringBuf schemeKey) {
+        return schemeKey.EndsWith(NYdb::NDump::NFiles::Secret().FileName);
+    }
+
     static bool IsSysView(TStringBuf schemeKey) {
         return schemeKey.EndsWith(NYdb::NDump::NFiles::SystemView().FileName);
     }
@@ -422,6 +429,20 @@ class TSchemeGetter: public TGetterFromS3<TSchemeGetter> {
             || IsTransfer(schemeKey)
             || IsExternalDataSource(schemeKey)
             || IsExternalTable(schemeKey);
+    }
+
+    static bool ParseSecret(const TString& content, NKikimrSchemeOp::TSecretDescription& secret) {
+        // Unlike other schemes, a malformed secret must not reach the default protobuf
+        // error logger: its ERROR diagnostics can include value tokens from the input.
+        class TQuietErrors final : public google::protobuf::io::ErrorCollector {
+        public:
+            void RecordError(int, google::protobuf::io::ColumnNumber, y_absl::string_view) override {}
+            void RecordWarning(int, google::protobuf::io::ColumnNumber, y_absl::string_view) override {}
+        } errors;
+        google::protobuf::TextFormat::Parser parser;
+        parser.AllowUnknownField(true);
+        parser.RecordErrorsTo(&errors);
+        return parser.ParseFromString(content, &secret) && secret.HasValue();
     }
 
     static bool NoObjectFound(Aws::S3::S3Errors errorType) {
@@ -461,6 +482,7 @@ class TSchemeGetter: public TGetterFromS3<TSchemeGetter> {
                 return AppData()->FeatureFlags.GetEnableSysViewPermissionsExport();
             case NKikimrSchemeOp::EPathTypeKesus:
                 return AppData()->Icb->BackupControls.S3Controls.EnableKesusImport.AtomicLoad()->Get();
+            case NKikimrSchemeOp::EPathTypeSecret:
             case NKikimrSchemeOp::EPathTypePersQueueGroup:
             case NKikimrSchemeOp::EPathTypeTable:
                 return true;
@@ -521,7 +543,7 @@ class TSchemeGetter: public TGetterFromS3<TSchemeGetter> {
         if (NoObjectFound(result.GetError().GetErrorType())) {
             Y_ABORT_UNLESS(ItemIdx < ImportInfo->Items.size());
             auto& item = ImportInfo->Items.at(ItemIdx);
-            if (!item.Metadata.HasEnablePermissions()) {
+            if (!item.Secret && !item.Metadata.HasEnablePermissions()) {
                 return StartDownloadingAdditionalObjects(); // permissions are optional if we don't know if they were created during export
             } else {
                 return Reply(Ydb::StatusIds::BAD_REQUEST,
@@ -661,7 +683,7 @@ class TSchemeGetter: public TGetterFromS3<TSchemeGetter> {
             {"self", SelfId()},
             {"itemIdx", ItemIdx},
             {"schemeKey", SchemeKey},
-            {"body", SubstGlobalCopy(content, "\n", "\\n")},
+            {"body", IsSecret(SchemeKey) ? TString("secret value omitted") : SubstGlobalCopy(content, "\n", "\\n")},
         );
 
         if (IsCreatedByQuery(SchemeKey)) {
@@ -689,6 +711,15 @@ class TSchemeGetter: public TGetterFromS3<TSchemeGetter> {
                     TStringBuilder() << SchemeKey << ": cannot parse system view description");
             }
             item.SysView = sysView;
+        } else if (IsSecret(SchemeKey)) {
+            item.Secret.ConstructInPlace();
+            if (!ImportInfo->ShouldImportSecrets(*AppData())) {
+                return Reply();
+            }
+            if (!ParseSecret(content, *item.Secret)) {
+                return Reply(Ydb::StatusIds::BAD_REQUEST,
+                    TStringBuilder() << SchemeKey << ": cannot parse secret or missing Value");
+            }
         } else if (IsTable(SchemeKey)) {
             Ydb::Table::CreateTableRequest request;
             if (!NYdb::NBackup::ParseProto(content, request)) {

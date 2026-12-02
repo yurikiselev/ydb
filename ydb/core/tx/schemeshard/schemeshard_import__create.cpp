@@ -27,6 +27,7 @@
 #include <ydb/core/ydb_convert/ydb_convert.h>
 
 #include <ydb/core/backup/common/feature_flags.h>
+#include <ydb/core/backup/common/import.h>
 
 #include <util/generic/algorithm.h>
 #include <util/generic/maybe.h>
@@ -392,7 +393,6 @@ struct TSchemeShard::TImport::TTxCreate: public TSchemeShard::TXxport::TTxBase {
         }
 
         Y_ABORT_UNLESS(importInfo != nullptr);
-
         importInfo->SanitizedToken = request.GetSanitizedToken();
         importInfo->CanRestoreRateLimiterMetering = request.GetCanRestoreRateLimiterMetering();
 
@@ -1095,6 +1095,8 @@ private:
         }
     }
 
+    // Retry deferred CREATE operations after all items have finished or entered Waiting.
+    // Dependencies may have been restored since the previous attempt.
     void RetrySchemeObjectsCreation(TImportInfo& importInfo, NIceDb::TNiceDb& db, const TActorContext& ctx) {
         const auto database = GetDatabase(*Self);
         TVector<ui32> retriedItems;
@@ -1650,6 +1652,37 @@ private:
         }
     }
 
+    void AdvanceAfterSchemeItem(TImportInfo::TPtr importInfo, ui32 itemIdx, NIceDb::TNiceDb& db, const TActorContext& ctx) {
+        const auto stateCounts = CountItemsByState(importInfo->Items);
+        if (AllDone(stateCounts)) {
+            importInfo->State = EState::Done;
+            importInfo->EndTime = TAppData::TimeProvider->Now();
+        } else if (AllDoneOrWaiting(stateCounts)) {
+            RetrySchemeObjectsCreation(*importInfo, db, ctx);
+        }
+
+        Self->PersistImportItemState(db, *importInfo, itemIdx);
+        Self->PersistImportState(db, *importInfo);
+
+        SendNotificationsIfFinished(importInfo);
+
+        if (importInfo->IsFinished()) {
+            AuditLogImportEnd(*importInfo.Get(), Self);
+        }
+    }
+
+    bool CreateSecret(TImportInfo& importInfo, ui32 itemIdx, TTxId txId, TString& error) {
+        auto& item = importInfo.Items.at(itemIdx);
+        auto propose = CreateSecretPropose(Self, txId, importInfo, itemIdx, error);
+        if (!propose) {
+            return false;
+        }
+        AuditLogImportSecret(importInfo, item.DstPathName, Self);
+        item.SubState = ESubState::Proposed;
+        Send(Self->SelfId(), std::move(propose));
+        return true;
+    }
+
     void OnSchemeResult(TTransactionContext& txc, const TActorContext& ctx) {
         Y_ABORT_UNLESS(SchemeResult);
 
@@ -1697,19 +1730,28 @@ private:
             return CancelAndPersist(db, importInfo, msg.ItemIdx, msg.Error, "cannot get scheme");
         }
 
+        if (item.Secret && !importInfo->ShouldImportSecrets(*AppData())) {
+            item.Secret.Clear();
+            item.State = EState::Done;
+            // Skipping a secret sends no scheme transaction completion notification.
+            // Advance the import here, since this item may unblock deferred objects.
+            return AdvanceAfterSchemeItem(importInfo, msg.ItemIdx, db, ctx);
+        }
+
         if (IsCreatedByQuery(item)) {
-            // Send the creation query to KQP to prepare.
-            const auto database = GetDatabase(*Self);
+            // Compile the saved CREATE SQL through KQP into a scheme transaction,
+            // without executing the transaction yet.
+            const auto dbRestoreRoot = GetDatabase(*Self);
             const TString source = TStringBuilder() << item.SrcPath;
 
             NYql::TIssues issues;
-            if (!RewriteCreateQuery(item.CreationQuery, database, item.DstPathName, issues)) {
+            if (!RewriteCreateQuery(item.CreationQuery, dbRestoreRoot, item.DstPathName, issues)) {
                 issues.AddIssue(TStringBuilder() << "path: " << source);
                 return CancelAndPersist(db, importInfo, msg.ItemIdx, issues.ToString(), "invalid creation query");
             }
 
             item.SchemeQueryExecutor = ctx.Register(CreateSchemeQueryExecutor(
-                Self->SelfId(), msg.ImportId, msg.ItemIdx, item.CreationQuery, database
+                Self->SelfId(), msg.ImportId, msg.ItemIdx, item.CreationQuery, dbRestoreRoot
             ));
             Self->RunningImportSchemeQueryExecutors.emplace(item.SchemeQueryExecutor);
         } else if (item.Kesus) {
@@ -1845,6 +1887,8 @@ private:
             importInfo->State = EState::Done;
             importInfo->EndTime = TAppData::TimeProvider->Now();
         }
+        // TODO: Retry deferred objects when the last active item finishes here
+        // without a scheme transaction completion notification.
 
         Self->PersistImportState(db, *importInfo);
 
@@ -1970,8 +2014,8 @@ private:
         if (item.State == EState::CreateSchemeObject) {
             item.PreparedCreationQuery = std::get<NKikimrSchemeOp::TModifyScheme>(message.Result);
             PersistImportItemPreparedCreationQuery(db, *importInfo, message.ItemIdx);
-            if (item.PreparedCreationQuery->HasReplication()) {
-                // In case async replication or transfer is created, it is essential to execute modify scheme
+            if (item.PreparedCreationQuery->HasReplication() || item.PreparedCreationQuery->HasCreateExternalDataSource()) {
+                // In case async replication, transfer or external data source is created, it is essential to execute modify scheme
                 // After all other objects, as they do not fail in case their dependencies are not imported yet
                 return DelayObjectCreation(importInfo, message.ItemIdx, db, error, ctx);
             }
@@ -2018,6 +2062,15 @@ private:
                 break;
             }
             case EState::CreateSchemeObject:
+                if (item.Secret) {
+                    TString error;
+                    if (!CreateSecret(*importInfo, i, txId, error)) {
+                        NIceDb::TNiceDb db(txc.DB);
+                        return CancelAndPersist(db, importInfo, i, error, "secret creation failed");
+                    }
+                    itemIdx = i;
+                    break;
+                }
                 if (item.Kesus) {
                     TString error;
                     if (!CreateKesus(*importInfo, i, txId, error)) {
@@ -2437,6 +2490,10 @@ private:
                 StartKesusRestore(db, importInfo, itemIdx);
                 return;
             }
+            if (item.Secret) {
+                item.State = EState::Done;
+                break;
+            }
             if (IsCreatedByQuery(item)) {
                 item.State = EState::Done;
                 break;
@@ -2532,22 +2589,7 @@ private:
             KickParentFinalize(*importInfo, itemIdx);
         }
 
-        const auto stateCounts = CountItemsByState(importInfo->Items);
-        if (AllDone(stateCounts)) {
-            importInfo->State = EState::Done;
-            importInfo->EndTime = TAppData::TimeProvider->Now();
-        } else if (AllDoneOrWaiting(stateCounts)) {
-            RetrySchemeObjectsCreation(*importInfo, db, ctx);
-        }
-
-        Self->PersistImportItemState(db, *importInfo, itemIdx);
-        Self->PersistImportState(db, *importInfo);
-
-        SendNotificationsIfFinished(importInfo);
-
-        if (importInfo->IsFinished()) {
-            AuditLogImportEnd(*importInfo.Get(), Self);
-        }
+        AdvanceAfterSchemeItem(importInfo, itemIdx, db, ctx);
     }
 
 }; // TTxProgress

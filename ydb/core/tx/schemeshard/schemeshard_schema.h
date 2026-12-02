@@ -1795,6 +1795,7 @@ struct Schema : NIceDb::Schema {
         struct SysView : Column<22, NScheme::NTypeIds::String> {};
         struct ReplicationConfig : Column<23, NScheme::NTypeIds::String> {};
         struct Kesus : Column<24, NScheme::NTypeIds::String> {};
+        struct Secret : Column<27, NScheme::NTypeIds::String> {};
 
         struct State : Column<7, NScheme::NTypeIds::Byte> {};
         struct WaitTxId : Column<8, NScheme::NTypeIds::Uint64> { using Type = TTxId; };
@@ -1831,7 +1832,8 @@ struct Schema : NIceDb::Schema {
             ParentIndex,
             SysView,
             ReplicationConfig,
-            Kesus
+            Kesus,
+            Secret
         >;
     };
 
