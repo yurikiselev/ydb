@@ -588,6 +588,29 @@ Y_UNIT_TEST_SUITE(ExportTest) {
         );
     }
 
+    Y_UNIT_TEST_F(ApplyAnchoredExcludeClientFilter, TExportFixture) {
+        const TString root = GetDatabase() + "/export-root";
+        const TString nested = root + "/nested";
+        Service<TSchemeImpl>()
+            .ExpectListDirectory(root)
+            .ExpectChild(root, "table", Ydb::Scheme::Entry::TABLE)
+            .ExpectChild(root, "nested", Ydb::Scheme::Entry::DIRECTORY)
+            .ExpectListDirectory(nested)
+            .ExpectChild(nested, "table", Ydb::Scheme::Entry::TABLE)
+            .ExpectChild(nested, "omit", Ydb::Scheme::Entry::TABLE);
+
+        Service<TExportImpl>()
+            .ExpectBucket(TEST_BUCKET)
+            .ExpectS3Endpoint(TEST_S3_ENDPOINT)
+            .ExpectS3AccessKey("test-key")
+            .ExpectS3SecretKey("test-access-key")
+            .ExpectCommonSourcePrefix(root)
+            .ExpectCommonDstPrefix("dst")
+            .ExpectItem(nested + "/table", "dst/nested/table");
+
+        RunCli(S3ExportArgs({"--root-path", root, "--exclude", "^table$", "--exclude", "^" + nested + "/omit$"}));
+    }
+
     Y_UNIT_TEST_F(SkipNotExportableItems, TExportFixture) {
         Service<TSchemeImpl>()
             .ExpectListDirectory("/test_database/export-root")

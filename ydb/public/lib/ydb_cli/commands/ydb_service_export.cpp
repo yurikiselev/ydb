@@ -112,7 +112,8 @@ namespace {
         NTable::TTableClient tableClient,
         TSettings& settings,
         const TVector<TRegExMatch>& exclusionPatterns,
-        const TFilterOp& filter = FilterTables)
+        const TFilterOp& filter = FilterTables,
+        TStringBuf relativeRoot = {})
     {
         auto items(std::move(settings.Item_));
         for (const auto& item : items) {
@@ -121,7 +122,7 @@ namespace {
             }
         }
 
-        ExcludeItems(settings, exclusionPatterns);
+        ExcludeItems(settings, exclusionPatterns, relativeRoot);
     }
 
 } // anonymous namespace
@@ -461,7 +462,9 @@ int TCommandExportBase::Run(TConfig& config, TSettings& settings) {
     TTableClient tableClient(driver);
 
     if (expandItems) {
-        ExpandItems(schemeClient, tableClient, settings, ExclusionPatterns, FilterAllSupportedSchemeObjects);
+        TString relativeRoot = CommonSourcePath ? CommonSourcePath : config.Database;
+        NConsoleClient::AdjustPath(relativeRoot, config);
+        ExpandItems(schemeClient, tableClient, settings, ExclusionPatterns, FilterAllSupportedSchemeObjects, relativeRoot);
         if (settings.Item_.empty()) {
             if (!ExclusionPatterns.empty()) {
                 Cerr << "No items to export after applying exclude filters" << Endl;
